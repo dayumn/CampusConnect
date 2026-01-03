@@ -456,22 +456,6 @@ const styles = StyleSheet.create({
     lineHeight: 24,
     fontSize: 16,
   },
-  disclaimerCard: {
-    flexDirection: 'row',
-    backgroundColor: '#dbeafe',
-    padding: 12,
-    borderRadius: 12,
-    marginBottom: 16,
-    gap: 8,
-    borderWidth: 1,
-    borderColor: '#93c5fd',
-  },
-  disclaimerText: {
-    flex: 1,
-    fontSize: 13,
-    color: '#1e3a8a',
-    lineHeight: 18,
-  },
   detailsCard: {
     backgroundColor: '#f9fafb',
     borderRadius: 16,
