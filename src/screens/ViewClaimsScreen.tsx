@@ -14,8 +14,9 @@ import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { getItemById, getClaims, confirmHandover, rejectClaim } from '../utils/api';
-import { Item, Claim } from '../utils/client';
+import { getItemById, getClaims, confirmHandover, rejectClaim, getVerificationQuestions } from '../utils/api';
+import { Item, Claim, VerificationQuestion } from '../utils/client';
+import { getOrCreateChat } from '../services/chatService';
 
 type ViewClaimsRouteProp = RouteProp<RootStackParamList, 'ViewClaims'>;
 type ViewClaimsNavigationProp = NativeStackNavigationProp<RootStackParamList, 'ViewClaims'>;
@@ -27,6 +28,7 @@ export default function ViewClaimsScreen() {
   
   const [item, setItem] = useState<Item | null>(null);
   const [claims, setClaims] = useState<Claim[]>([]);
+  const [verificationQuestions, setVerificationQuestions] = useState<VerificationQuestion[]>([]);
   const [loading, setLoading] = useState(true);
   const [processingClaimId, setProcessingClaimId] = useState<string | null>(null);
 
@@ -37,12 +39,14 @@ export default function ViewClaimsScreen() {
   const loadData = async () => {
     try {
       setLoading(true);
-      const [itemData, claimsData] = await Promise.all([
+      const [itemData, claimsData, questionsData] = await Promise.all([
         getItemById(itemId),
-        getClaims(itemId)
+        getClaims(itemId),
+        getVerificationQuestions(itemId)
       ]);
       setItem(itemData);
       setClaims(claimsData);
+      setVerificationQuestions(questionsData);
     } catch (error) {
       console.error('Error loading claims:', error);
     } finally {
@@ -50,16 +54,44 @@ export default function ViewClaimsScreen() {
     }
   };
 
-  const handleConfirmHandover = async (claimId: string) => {
+  const handleConfirmHandover = async (claim: Claim) => {
     try {
-      setProcessingClaimId(claimId);
-      await confirmHandover(claimId, true); // true = is owner
-      // Reload claims
-      await loadData();
-      Alert.alert(
-        'Handover Confirmed',
-        'You have confirmed the handover. The claim will be approved once the other party also confirms.'
-      );
+      setProcessingClaimId(claim.id);
+      const claimantAlreadyConfirmed = claim.claimant_confirmed;
+      
+      console.log('ViewClaimsScreen: Starting confirmation for claim:', claim.id);
+      console.log('ViewClaimsScreen: Claimant already confirmed?', claimantAlreadyConfirmed);
+      
+      const result = await confirmHandover(claim.id, true); // true = is owner
+      
+      console.log('ViewClaimsScreen: Confirmation result:', result);
+      
+      // Check if transaction is complete (both parties confirmed)
+      if (result.isComplete) {
+        console.log('ViewClaimsScreen: Transaction complete!');
+        // Both parties confirmed - claim is approved and item is resolved
+        Alert.alert(
+          'Transaction Complete! 🎉',
+          `The handover is complete! The claim has been approved and the item has been removed from the feed. You can view this transaction in your Activity history.`,
+          [{ 
+            text: 'OK', 
+            onPress: () => {
+              // Navigate to Home to trigger refresh
+              navigation.navigate('Home');
+            } 
+          }]
+        );
+      } else {
+        console.log('ViewClaimsScreen: Waiting for other party');
+        // Reload data to show updated state
+        await loadData();
+        
+        // Only owner confirmed, waiting for claimant
+        Alert.alert(
+          'Handover Confirmed',
+          `You have confirmed the handover. The ${isLost ? 'returner' : 'claimant'} must also confirm before the claim is approved and the item is removed from the feed.`
+        );
+      }
     } catch (error) {
       console.error('Error confirming handover:', error);
       Alert.alert('Error', 'Failed to confirm handover. Please try again.');
@@ -206,7 +238,10 @@ export default function ViewClaimsScreen() {
                     claim={claim}
                     isLost={isLost}
                     processing={processingClaimId === claim.id}
-                    onConfirm={() => handleConfirmHandover(claim.id)}
+                    verificationQuestions={verificationQuestions}
+                    item={item}
+                    navigation={navigation}
+                    onConfirm={() => handleConfirmHandover(claim)}
                     onReject={() => handleRejectClaim(claim.id)}
                   />
                 ))}
@@ -223,6 +258,9 @@ export default function ViewClaimsScreen() {
                     claim={claim}
                     isLost={isLost}
                     processing={false}
+                    verificationQuestions={verificationQuestions}
+                    item={item}
+                    navigation={navigation}
                   />
                 ))}
               </>
@@ -238,6 +276,9 @@ export default function ViewClaimsScreen() {
                     claim={claim}
                     isLost={isLost}
                     processing={false}
+                    verificationQuestions={verificationQuestions}
+                    item={item}
+                    navigation={navigation}
                   />
                 ))}
               </>
@@ -253,11 +294,14 @@ interface ClaimCardProps {
   claim: Claim;
   isLost: boolean;
   processing: boolean;
+  verificationQuestions: VerificationQuestion[];
+  item: Item | null;
+  navigation: NativeStackNavigationProp<RootStackParamList>;
   onConfirm?: () => void;
   onReject?: () => void;
 }
 
-function ClaimCard({ claim, isLost, processing, onConfirm, onReject }: ClaimCardProps) {
+function ClaimCard({ claim, isLost, processing, verificationQuestions, item, navigation, onConfirm, onReject }: ClaimCardProps) {
   const [expanded, setExpanded] = React.useState(false);
   const isPending = claim.status === 'Pending';
   const isApproved = claim.status === 'Approved';
@@ -281,7 +325,7 @@ function ClaimCard({ claim, isLost, processing, onConfirm, onReject }: ClaimCard
       'Confirm Handover',
       `Are you sure you have ${isLost ? 'received' : 'returned'} this item?\n\n` +
       'By confirming, you acknowledge that the item has been physically handed over. ' +
-      `The ${isLost ? 'returner' : 'claimant'} must also confirm to complete the process.`,
+      `Once both you and the ${isLost ? 'returner' : 'claimant'} confirm, the claim will be automatically approved and the item will be marked as resolved.`,
       [
         { text: 'Cancel', style: 'cancel' },
         { 
@@ -340,8 +384,32 @@ function ClaimCard({ claim, isLost, processing, onConfirm, onReject }: ClaimCard
           {!expanded && isPending && (
             <TouchableOpacity
               style={styles.quickMessageButton}
-              onPress={() => {
-                Alert.alert('Message', 'Chat feature coming soon. Please arrange the handover via other means for now.');
+              onPress={async () => {
+                if (!item) return;
+                try {
+                  const { chat, error } = await getOrCreateChat(
+                    item.id,
+                    item.posted_by!,
+                    claim.claimant_id
+                  );
+                  
+                  if (error) {
+                    Alert.alert('Error', 'Failed to start chat. Please try again.');
+                    return;
+                  }
+                  
+                  if (chat) {
+                    navigation.navigate('Chat', {
+                      chatId: chat.id,
+                      otherUser: {
+                        id: claim.claimant_id,
+                        pseudonym: claim.profile?.pseudonym || 'User',
+                      },
+                    });
+                  }
+                } catch (error) {
+                  Alert.alert('Error', 'An unexpected error occurred.');
+                }
               }}
               activeOpacity={0.7}
             >
@@ -349,13 +417,11 @@ function ClaimCard({ claim, isLost, processing, onConfirm, onReject }: ClaimCard
             </TouchableOpacity>
           )}
           {isPending && (
-            <View style={styles.confirmationBadges}>
-              {ownerConfirmed && (
-                <MaterialCommunityIcons name="check-circle" size={20} color="#10b981" />
-              )}
-              {claimantConfirmed && (
-                <MaterialCommunityIcons name="check-circle" size={20} color="#10b981" />
-              )}
+            <View style={[
+              styles.statusBadge,
+              { backgroundColor: '#fbbf24' }
+            ]}>
+              <Text style={styles.statusText}>Pending</Text>
             </View>
           )}
           {!isPending && (
@@ -380,12 +446,14 @@ function ClaimCard({ claim, isLost, processing, onConfirm, onReject }: ClaimCard
         <>
           {/* Claim Details */}
           <View style={styles.claimDetails}>
+            {/* System Questions */}
             {claimDetails && (
-              <>
+              <View style={styles.systemQuestionsSection}>
+                <Text style={styles.sectionTitle}>Basic Information</Text>
                 {claimDetails.lastSeenDate && claimDetails.lastSeenTime && (
                   <View style={styles.detailRow}>
                     <MaterialCommunityIcons name="clock-outline" size={16} color="#6b7280" />
-                    <Text style={styles.detailLabel}>Last Seen:</Text>
+                    <Text style={styles.detailLabel}>Date & Time:</Text>
                     <Text style={styles.detailValue}>
                       {claimDetails.lastSeenDate} at {claimDetails.lastSeenTime}
                     </Text>
@@ -407,19 +475,26 @@ function ClaimCard({ claim, isLost, processing, onConfirm, onReject }: ClaimCard
                     </View>
                   </View>
                 )}
-              </>
+              </View>
             )}
 
-            {/* Verification Answers */}
-            {claim.answers && Object.keys(claim.answers).length > 0 && (
+            {/* Custom Verification Answers */}
+            {claim.answers && Object.keys(claim.answers).length > 0 && verificationQuestions.length > 0 && (
               <View style={styles.answersSection}>
-                <Text style={styles.answersTitle}>Verification Answers:</Text>
-                {Object.entries(claim.answers).map(([key, value], index) => (
-                  <View key={key} style={styles.answerRow}>
-                    <Text style={styles.answerLabel}>Answer {index + 1}:</Text>
-                    <Text style={styles.answerValue}>{value as string}</Text>
-                  </View>
-                ))}
+                <Text style={styles.sectionTitle}>Verification Question Answers</Text>
+                {verificationQuestions.map((question, index) => {
+                  const answerKey = `question_${question.id}`;
+                  const answer = claim.answers?.[answerKey];
+                  if (!answer) return null;
+                  
+                  const isLast = index === verificationQuestions.length - 1;
+                  return (
+                    <View key={question.id} style={[styles.answerRow, isLast && { borderBottomWidth: 0, paddingBottom: 0, marginBottom: 0 }]}>
+                      <Text style={styles.answerQuestion}>Q{index + 1}: {question.question}</Text>
+                      <Text style={styles.answerValue}>{answer as string}</Text>
+                    </View>
+                  );
+                })}
               </View>
             )}
 
@@ -448,19 +523,19 @@ function ClaimCard({ claim, isLost, processing, onConfirm, onReject }: ClaimCard
                   color={ownerConfirmed ? '#10b981' : '#f59e0b'} 
                 />
                 <Text style={styles.confirmationText}>
-                  {ownerConfirmed ? 'You confirmed handover' : 'Waiting for your confirmation'}
+                  {ownerConfirmed ? 'You confirmed handover' : 'Pending - Waiting for your confirmation'}
                 </Text>
               </View>
               <View style={styles.confirmationItem}>
                 <MaterialCommunityIcons 
                   name={claimantConfirmed ? 'check-circle' : 'clock-outline'} 
                   size={20} 
-                  color={claimantConfirmed ? '#10b981' : '#9ca3af'} 
+                  color={claimantConfirmed ? '#10b981' : '#f59e0b'} 
                 />
                 <Text style={styles.confirmationText}>
                   {claimantConfirmed 
                     ? `${isLost ? 'Returner' : 'Claimant'} confirmed` 
-                    : `Waiting for ${isLost ? 'returner' : 'claimant'}`}
+                    : `Pending - Waiting for ${isLost ? 'returner' : 'claimant'}`}
                 </Text>
               </View>
             </View>
@@ -472,8 +547,32 @@ function ClaimCard({ claim, isLost, processing, onConfirm, onReject }: ClaimCard
               {/* Primary CTA: Message */}
               <TouchableOpacity
                 style={styles.messageButton}
-                onPress={() => {
-                  Alert.alert('Message', 'Chat feature coming soon. Please arrange the handover via other means for now.');
+                onPress={async () => {
+                  if (!item) return;
+                  try {
+                    const { chat, error } = await getOrCreateChat(
+                      item.id,
+                      item.posted_by!,
+                      claim.claimant_id
+                    );
+                    
+                    if (error) {
+                      Alert.alert('Error', 'Failed to start chat. Please try again.');
+                      return;
+                    }
+                    
+                    if (chat) {
+                      navigation.navigate('Chat', {
+                        chatId: chat.id,
+                        otherUser: {
+                          id: claim.claimant_id,
+                          pseudonym: claim.profile?.pseudonym || 'User',
+                        },
+                      });
+                    }
+                  } catch (error) {
+                    Alert.alert('Error', 'An unexpected error occurred.');
+                  }
                 }}
                 activeOpacity={0.7}
               >
@@ -507,7 +606,7 @@ function ClaimCard({ claim, isLost, processing, onConfirm, onReject }: ClaimCard
                       />
                       <Text style={styles.confirmButtonText}>
                         {ownerConfirmed 
-                          ? '✓ You Confirmed Handover' 
+                          ? 'You Confirmed Handover' 
                           : `I've ${isLost ? 'Received' : 'Returned'} the Item`}
                       </Text>
                     </>
@@ -792,6 +891,9 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: '#f3f4f6',
   },
+  systemQuestionsSection: {
+    marginBottom: 16,
+  },
   detailRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -838,17 +940,22 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   answerRow: {
-    marginBottom: 6,
+    marginBottom: 12,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#e5e7eb',
   },
-  answerLabel: {
-    fontSize: 12,
+  answerQuestion: {
+    fontSize: 13,
     fontWeight: '600',
-    color: '#9ca3af',
-    marginBottom: 2,
+    color: '#4b5563',
+    marginBottom: 6,
+    lineHeight: 18,
   },
   answerValue: {
     fontSize: 14,
     color: '#0f172a',
+    lineHeight: 20,
   },
   photoSection: {
     marginTop: 12,

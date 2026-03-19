@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -10,14 +10,16 @@ import {
   ActivityIndicator,
   StyleSheet,
   Alert,
+  Image,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
-import { signUp } from '../utils/auth';
+import { signUp, checkPseudonymExists } from '../utils/auth';
 
 type RegistrationScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'Registration'>;
 
@@ -57,6 +59,9 @@ export default function RegistrationScreen() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [agreedToTerms, setAgreedToTerms] = useState(false);
+  const [isPseudonymChecking, setIsPseudonymChecking] = useState(false);
+  const [pseudonymAvailable, setPseudonymAvailable] = useState<boolean | null>(null);
+  const [pseudonymCheckTimeout, setPseudonymCheckTimeout] = useState<NodeJS.Timeout | null>(null);
 
   const validateEmail = (email: string): boolean => {
     if (!email) {
@@ -111,19 +116,76 @@ export default function RegistrationScreen() {
   const validatePseudonym = (pseudonym: string): boolean => {
     if (!pseudonym.trim()) {
       setErrors(prev => ({ ...prev, pseudonym: 'Pseudonym is required' }));
+      setPseudonymAvailable(null);
       return false;
     }
     if (pseudonym.trim().length < 3) {
       setErrors(prev => ({ ...prev, pseudonym: 'Pseudonym must be at least 3 characters' }));
+      setPseudonymAvailable(null);
       return false;
     }
     if (!/^[a-zA-Z0-9_]+$/.test(pseudonym)) {
       setErrors(prev => ({ ...prev, pseudonym: 'Only letters, numbers, and underscores allowed' }));
+      setPseudonymAvailable(null);
       return false;
     }
     setErrors(prev => ({ ...prev, pseudonym: undefined }));
     return true;
   };
+
+  const checkPseudonymAvailability = async (pseudonym: string) => {
+    if (!validatePseudonym(pseudonym)) {
+      return;
+    }
+
+    setIsPseudonymChecking(true);
+    try {
+      const exists = await checkPseudonymExists(pseudonym);
+      if (exists) {
+        setErrors(prev => ({ ...prev, pseudonym: 'This pseudonym is already taken' }));
+        setPseudonymAvailable(false);
+      } else {
+        setErrors(prev => ({ ...prev, pseudonym: undefined }));
+        setPseudonymAvailable(true);
+      }
+    } catch (error) {
+      console.error('Error checking pseudonym:', error);
+    } finally {
+      setIsPseudonymChecking(false);
+    }
+  };
+
+  const handlePseudonymChange = (value: string) => {
+    setFormData(prev => ({ ...prev, pseudonym: value }));
+    setPseudonymAvailable(null);
+    setErrors(prev => ({ ...prev, pseudonym: undefined }));
+
+    // Clear existing timeout
+    if (pseudonymCheckTimeout) {
+      clearTimeout(pseudonymCheckTimeout);
+    }
+
+    // Basic validation first
+    if (!value.trim() || value.trim().length < 3 || !/^[a-zA-Z0-9_]+$/.test(value)) {
+      validatePseudonym(value);
+      return;
+    }
+
+    // Debounce the API call
+    const timeout = setTimeout(() => {
+      checkPseudonymAvailability(value);
+    }, 500);
+    setPseudonymCheckTimeout(timeout);
+  };
+
+  // Cleanup timeout on unmount
+  useEffect(() => {
+    return () => {
+      if (pseudonymCheckTimeout) {
+        clearTimeout(pseudonymCheckTimeout);
+      }
+    };
+  }, [pseudonymCheckTimeout]);
 
   const pickDocument = async () => {
     try {
@@ -220,6 +282,12 @@ export default function RegistrationScreen() {
       return;
     }
 
+    // Check if pseudonym is available
+    if (!pseudonymAvailable) {
+      setErrors(prev => ({ ...prev, pseudonym: 'Please choose an available pseudonym' }));
+      return;
+    }
+
     if (!isEmailValid || !isPasswordValid || !isConfirmPasswordValid || 
         !isStudentIdValid || !isPseudonymValid || !formData.idDocument) {
       return;
@@ -247,18 +315,26 @@ export default function RegistrationScreen() {
 
       if (authError) {
         // Handle specific error cases
-        if (authError.message.includes('already registered') || 
-            authError.message.includes('User already registered') ||
-            authError.message.includes('duplicate key') ||
-            authError.status === 422 ||
-            authError.message.toLowerCase().includes('already exists')) {
+        const errorMsg = authError.message || '';
+        const errorStatus = authError.status || 0;
+        
+        if (errorMsg.includes('already registered') || 
+            errorMsg.includes('User already registered') ||
+            errorMsg.includes('duplicate key') ||
+            errorStatus === 422 ||
+            errorMsg.toLowerCase().includes('already exists')) {
           setErrors({ email: 'This email is already registered. Please sign in instead.' });
-        } else if (authError.message.includes('Invalid email')) {
-          setErrors({ email: 'Please enter a valid email address' });
-        } else if (authError.message.includes('Password')) {
-          setErrors({ password: authError.message });
+        } else if (errorMsg.toLowerCase().includes('pseudonym')) {
+          setErrors({ pseudonym: errorMsg });
+          setPseudonymAvailable(false);
+        } else if (errorMsg.includes('Invalid email') || errorMsg.includes('disposable')) {
+          setErrors({ email: 'This email domain is not allowed. Please use a valid institutional or personal email.' });
+        } else if (errorMsg.includes('Password')) {
+          setErrors({ password: errorMsg });
         } else {
-          setErrors({ general: authError.message || 'Registration failed. Please try again.' });
+          // Show the actual error message for debugging
+          console.log('Registration error:', authError);
+          setErrors({ general: errorMsg || 'Registration failed. Please try again.' });
         }
         return;
       }
@@ -268,18 +344,40 @@ export default function RegistrationScreen() {
         return;
       }
 
-      Alert.alert(
-        'Registration Successful! 🎉',
-        'Your account has been created! Please check your email to verify your account. Your student ID will be verified by campus staff within 24-48 hours.',
-        [
-          {
-            text: 'OK',
-            onPress: () => navigation.navigate('Login'),
-          },
-        ]
-      );
+      // Auto-login after successful registration
+      if (session) {
+        Alert.alert(
+          'Registration Successful! 🎉',
+          'Your account has been created and you are now logged in!',
+          [
+            {
+              text: 'OK',
+              onPress: () => navigation.navigate('Home' as never),
+            },
+          ]
+        );
+      } else {
+        // Fallback: Navigate to login if session not available
+        Alert.alert(
+          'Registration Successful! 🎉',
+          'Your account has been created! Please log in to continue.',
+          [
+            {
+              text: 'OK',
+              onPress: () => navigation.navigate('Login'),
+            },
+          ]
+        );
+      }
     } catch (error: any) {
-      setErrors({ general: error.message || 'Registration failed. Please try again.' });
+      console.error('Registration error:', error);
+      if (error.message?.includes('pseudonym')) {
+        setErrors({ pseudonym: 'This pseudonym is already taken. Please choose a different one.' });
+      } else if (error.message?.includes('security policy')) {
+        setErrors({ general: 'Account setup incomplete. Please contact support or check database configuration.' });
+      } else {
+        setErrors({ general: error.message || 'Registration failed. Please try again.' });
+      }
     } finally {
       setIsLoading(false);
     }
@@ -291,6 +389,7 @@ export default function RegistrationScreen() {
   };
 
   return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: 'white'}} edges={['top', 'left', 'right']}>
     <KeyboardAvoidingView
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       style={styles.container}
@@ -303,12 +402,10 @@ export default function RegistrationScreen() {
         {/* Header */}
         <View style={styles.header}>
           <View style={styles.logoContainer}>
-            <MaterialCommunityIcons name="city-variant" size={48} color="#1e3a8a" />
-            <MaterialCommunityIcons 
-              name="magnify" 
-              size={24} 
-              color="#fbbf24" 
-              style={styles.magnifyIcon}
+            <Image 
+              source={require('../../assets/cc_icon.png')}
+              style={styles.logo}
+              resizeMode="contain"
             />
           </View>
           <Text style={styles.title}>Create Account</Text>
@@ -374,20 +471,47 @@ export default function RegistrationScreen() {
             <Text style={styles.hint}>
               This will be your public display name. Your real identity stays private.
             </Text>
-            <TextInput
-              value={formData.pseudonym}
-              onChangeText={(value) => updateField('pseudonym', value)}
-              onBlur={() => formData.pseudonym && validatePseudonym(formData.pseudonym)}
-              style={[styles.input, errors.pseudonym && styles.inputError]}
-              placeholder="e.g., nightowl_42"
-              placeholderTextColor="#9ca3af"
-              autoCapitalize="none"
-              editable={!isLoading}
-            />
+            <View style={styles.pseudonymInputContainer}>
+              <TextInput
+                value={formData.pseudonym}
+                onChangeText={handlePseudonymChange}
+                style={[
+                  styles.input, 
+                  styles.pseudonymInput,
+                  errors.pseudonym && styles.inputError,
+                  pseudonymAvailable && styles.inputSuccess
+                ]}
+                placeholder="e.g., nightowl_42"
+                placeholderTextColor="#9ca3af"
+                autoCapitalize="none"
+                editable={!isLoading}
+              />
+              {isPseudonymChecking && (
+                <View style={styles.pseudonymStatusIcon}>
+                  <ActivityIndicator size="small" color="#1e3a8a" />
+                </View>
+              )}
+              {!isPseudonymChecking && pseudonymAvailable === true && (
+                <View style={styles.pseudonymStatusIcon}>
+                  <MaterialCommunityIcons name="check-circle" size={20} color="#10b981" />
+                </View>
+              )}
+              {!isPseudonymChecking && pseudonymAvailable === false && (
+                <View style={styles.pseudonymStatusIcon}>
+                  <MaterialCommunityIcons name="close-circle" size={20} color="#dc2626" />
+                </View>
+              )}
+            </View>
             {errors.pseudonym && (
               <View style={styles.fieldErrorContainer}>
                 <MaterialCommunityIcons name="alert-circle-outline" size={14} color="#dc2626" />
                 <Text style={styles.fieldError}>{errors.pseudonym}</Text>
+              </View>
+            )}
+            {pseudonymAvailable === true && !errors.pseudonym && (
+              <View style={styles.fieldSuccessContainer}>
+                <MaterialCommunityIcons name="check-circle-outline" size={14} color="#10b981" />
+                <Text style={styles.fieldSuccess}>This pseudonym is available!</Text>
               </View>
             )}
           </View>
@@ -538,6 +662,7 @@ export default function RegistrationScreen() {
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
+     </SafeAreaView>
   );
 }
 
@@ -553,18 +678,18 @@ const styles = StyleSheet.create({
   header: {
     alignItems: 'center',
     paddingHorizontal: 24,
-    paddingTop: 60,
+    paddingTop: 24,
     paddingBottom: 32,
     backgroundColor: '#ffffff',
   },
   logoContainer: {
-    position: 'relative',
     marginBottom: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  magnifyIcon: {
-    position: 'absolute',
-    right: -8,
-    bottom: -4,
+  logo: {
+    width: 70,
+    height: 70,
   },
   title: {
     fontSize: 28,
@@ -627,6 +752,21 @@ const styles = StyleSheet.create({
     borderColor: '#fecaca',
     backgroundColor: '#fef2f2',
   },
+  inputSuccess: {
+    borderColor: '#86efac',
+    backgroundColor: '#f0fdf4',
+  },
+  pseudonymInputContainer: {
+    position: 'relative',
+  },
+  pseudonymInput: {
+    paddingRight: 48,
+  },
+  pseudonymStatusIcon: {
+    position: 'absolute',
+    right: 16,
+    top: 14,
+  },
   passwordContainer: {
     position: 'relative',
   },
@@ -647,6 +787,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     marginTop: 6,
+  },
+  fieldSuccessContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 6,
+  },
+  fieldSuccess: {
+    fontSize: 12,
+    color: '#10b981',
+    marginLeft: 4,
   },
   uploadButton: {
     flexDirection: 'row',

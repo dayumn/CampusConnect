@@ -4,21 +4,22 @@ import {
   Text,
   TouchableOpacity,
   ScrollView,
-  SafeAreaView,
   StyleSheet,
   Image,
   TextInput,
   Alert,
   ActivityIndicator,
   Platform,
+  KeyboardAvoidingView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import { getItemById, getVerificationQuestions, createClaim } from '../utils/api';
+import { getItemById, getVerificationQuestions, createClaim, uploadItemImage } from '../utils/api';
 import { Item, VerificationQuestion } from '../utils/client';
 import { StepIndicator } from '../components/ui/StepIndicator';
 import { Button } from '../components/ui/button';
@@ -71,7 +72,7 @@ export default function ClaimFlowScreen() {
   ];
 
   const isReturn = itemType === 'lost';
-  const totalSteps = questions.length > 0 ? 5 : 4;
+  const totalSteps = 4;
 
   useEffect(() => {
     loadData();
@@ -144,11 +145,12 @@ export default function ClaimFlowScreen() {
       case 1:
         return true; // Just confirmation
       case 2:
-        return formData.lastSeenDate && formData.lastSeenTime && formData.lastSeenLocationBuilding && formData.distinctiveFeatures;
+        // Check system questions AND verification questions
+        const systemValid = formData.lastSeenDate && formData.lastSeenTime && formData.lastSeenLocationBuilding && formData.distinctiveFeatures;
+        const questionsValid = questions.length === 0 || formData.customAnswers.every(a => a.trim());
+        return systemValid && questionsValid;
       case 3:
-        return questions.length === 0 || formData.customAnswers.every(a => a.trim());
       case 4:
-      case 5:
         return true; // Photos optional, review always allowed
       default:
         return false;
@@ -166,6 +168,17 @@ export default function ClaimFlowScreen() {
   const handleSubmit = async () => {
     try {
       setSubmitting(true);
+
+      // Upload supporting photo to Supabase storage if available
+      let supportingPhotoUrl: string | undefined = undefined;
+      if (formData.proofPhotos.length > 0 && formData.proofPhotos[0]) {
+        try {
+          supportingPhotoUrl = await uploadItemImage(formData.proofPhotos[0]);
+        } catch (error) {
+          console.error('Error uploading supporting photo:', error);
+          Alert.alert('Warning', 'Failed to upload photo, but claim will be submitted without it.');
+        }
+      }
 
       // Format location
       const location = formData.lastSeenLocationDetails 
@@ -186,7 +199,7 @@ export default function ClaimFlowScreen() {
 
       // Add custom question answers
       questions.forEach((q, index) => {
-        answers[`question_${q.id}`] = formData.customAnswers[index];
+        answers[`question_${q.id}`] = formData.customAnswers[index] ?? '';
       });
 
       // Store all claim details in additional_info as JSON
@@ -201,7 +214,7 @@ export default function ClaimFlowScreen() {
       await createClaim({
         item_id: itemId,
         answers,
-        supporting_photo_url: formData.proofPhotos[0] || undefined,
+        supporting_photo_url: supportingPhotoUrl,
         additional_info: JSON.stringify(claimDetails),
       });
 
@@ -257,7 +270,17 @@ export default function ClaimFlowScreen() {
         <StepIndicator currentStep={step} totalSteps={totalSteps} />
       </View>
 
-      <ScrollView style={styles.content} contentContainerStyle={styles.scrollContent}>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
+      >
+        <ScrollView 
+          style={styles.content} 
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
         {/* Step 1: Confirm Item */}
         {step === 1 && (
           <View style={styles.stepContainer}>
@@ -406,8 +429,10 @@ export default function ClaimFlowScreen() {
               />
             </View>
 
-            <View style={styles.inputGroup}>
-              <Text style={styles.inputLabel}>Describe distinctive features</Text>
+            <View style={[styles.inputGroup, { marginBottom: 0 }]}>
+              <Text style={styles.inputLabel}>
+                Describe distinctive features <Text style={styles.requiredAsterisk}>*</Text>
+              </Text>
               <TextInput
                 style={[styles.textInput, styles.textArea]}
                 value={formData.distinctiveFeatures}
@@ -419,34 +444,51 @@ export default function ClaimFlowScreen() {
                 textAlignVertical="top"
               />
             </View>
-          </View>
-        )}
 
-        {/* Step 3: Custom Questions */}
-        {step === 3 && questions.length > 0 && (
-          <View style={styles.stepContainer}>
-            <Text style={styles.stepTitle}>Additional Questions</Text>
-            <Text style={styles.stepSubtitle}>
-              {isReturn ? 'Answer these questions from the owner' : 'The finder has some specific questions'}
-            </Text>
+            {/* Verification Questions (if any) */}
+            {questions.length > 0 && (
+              <View style={styles.verificationSection}>
+                <View style={styles.sectionDivider} />
+                <Text style={styles.sectionTitle}>Verification Questions</Text>
+                <Text style={styles.sectionSubtitle}>
+                  {isReturn 
+                    ? 'The owner has set these questions. Answer them accurately to prove you found this item.' 
+                    : 'Answer these questions to help verify you are the owner.'}
+                </Text>
 
-            {questions.map((question, index) => (
-              <View key={question.id} style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>{question.question}</Text>
-                <TextInput
-                  style={styles.textInput}
-                  value={formData.customAnswers[index]}
-                  onChangeText={(text) => updateCustomAnswer(index, text)}
-                  placeholder="Your answer"
-                  placeholderTextColor="#9ca3af"
-                />
+                <View style={styles.infoBox}>
+                  <MaterialCommunityIcons name="shield-check" size={20} color="#1e3a8a" />
+                  <Text style={styles.infoText}>
+                    Your answers will be reviewed by the {isReturn ? 'owner' : 'finder'} to verify authenticity.
+                  </Text>
+                </View>
+
+                {questions.map((question, index) => (
+                  <View key={question.id} style={styles.inputGroup}>
+                    <Text style={styles.questionLabel}>
+                      Question {index + 1} <Text style={styles.requiredAsterisk}>*</Text>
+                    </Text>
+                    <Text style={styles.questionText}>{question.question}</Text>
+                    <TextInput
+                      style={[styles.textInput, styles.answerInput]}
+                      value={formData.customAnswers[index]}
+                      onChangeText={(text) => updateCustomAnswer(index, text)}
+                      placeholder="Type your answer here..."
+                      placeholderTextColor="#9ca3af"
+                      multiline
+                      numberOfLines={3}
+                      textAlignVertical="top"
+                    />
+                  </View>
+                ))}
               </View>
-            ))}
+            )}
           </View>
         )}
 
-        {/* Step 4/5: Supporting Photos */}
-        {step === (questions.length > 0 ? 4 : 3) && (
+        {/* Step 3: Supporting Photos */}
+        {step === 3 && (
+
           <View style={styles.stepContainer}>
             <Text style={styles.stepTitle}>Supporting Photos (Optional)</Text>
             <Text style={styles.stepSubtitle}>
@@ -521,6 +563,19 @@ export default function ClaimFlowScreen() {
               <Text style={styles.reviewValue}>{formData.distinctiveFeatures}</Text>
             </View>
 
+            {/* Verification Answers */}
+            {questions.length > 0 && (
+              <View style={styles.reviewCard}>
+                <Text style={styles.reviewLabel}>Verification Question Answers</Text>
+                {questions.map((question, index) => (
+                  <View key={question.id} style={styles.reviewAnswerItem}>
+                    <Text style={styles.reviewQuestionText}>Q{index + 1}: {question.question}</Text>
+                    <Text style={styles.reviewAnswerText}>{formData.customAnswers[index]}</Text>
+                  </View>
+                ))}
+              </View>
+            )}
+
             {formData.proofPhotos.length > 0 && (
               <View style={styles.reviewCard}>
                 <Text style={styles.reviewLabel}>Supporting Photos</Text>
@@ -547,6 +602,7 @@ export default function ClaimFlowScreen() {
           </View>
         )}
       </ScrollView>
+      </KeyboardAvoidingView>
 
       {/* Footer */}
       <View style={styles.footer}>
@@ -624,6 +680,7 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     padding: 24,
+    paddingBottom: 100,
   },
   stepContainer: {
     gap: 20,
@@ -706,13 +763,38 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   inputGroup: {
-    marginBottom: 16,
+    marginBottom: 20,
+  },
+  verificationSection: {
+    marginTop: 24,
+    gap: 16,
+  },
+  sectionDivider: {
+    height: 1,
+    backgroundColor: '#e5e7eb',
+    marginVertical: 8,
+  },
+  sectionTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#0f172a',
+    marginBottom: 4,
+  },
+  sectionSubtitle: {
+    fontSize: 14,
+    color: '#6b7280',
+    lineHeight: 20,
+    marginBottom: 8,
   },
   inputLabel: {
     fontSize: 15,
     fontWeight: '500',
     color: '#374151',
     marginBottom: 8,
+  },
+  requiredAsterisk: {
+    color: '#dc2626',
+    fontWeight: '600',
   },
   textInput: {
     backgroundColor: '#f3f4f6',
@@ -830,6 +912,24 @@ const styles = StyleSheet.create({
     color: '#0f172a',
     lineHeight: 22,
   },
+  reviewAnswerItem: {
+    marginBottom: 16,
+    paddingBottom: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#e5e7eb',
+  },
+  reviewQuestionText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#4b5563',
+    marginBottom: 6,
+    lineHeight: 18,
+  },
+  reviewAnswerText: {
+    fontSize: 15,
+    color: '#0f172a',
+    lineHeight: 21,
+  },
   reviewPhotoGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -840,6 +940,42 @@ const styles = StyleSheet.create({
     height: 100,
     borderRadius: 12,
     backgroundColor: '#f3f4f6',
+  },
+  questionLabel: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#374151',
+    marginBottom: 8,
+  },
+  questionText: {
+    fontSize: 14,
+    color: '#6b7280',
+    marginBottom: 12,
+    lineHeight: 20,
+  },
+  answerInput: {
+    minHeight: 80,
+    paddingTop: 12,
+    textAlignVertical: 'top',
+  },
+  noQuestionsBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 48,
+    backgroundColor: '#f9fafb',
+    borderRadius: 16,
+    gap: 12,
+  },
+  noQuestionsTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#374151',
+  },
+  noQuestionsText: {
+    fontSize: 14,
+    color: '#6b7280',
+    textAlign: 'center',
+    lineHeight: 20,
   },
   footer: {
     flexDirection: 'row',

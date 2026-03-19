@@ -4,20 +4,21 @@ import {
   Text,
   TouchableOpacity,
   ScrollView,
-  SafeAreaView,
   StyleSheet,
   Image,
   TextInput,
   Alert,
   Platform,
+  KeyboardAvoidingView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import { createItem } from '../utils/api';
+import { createItem, uploadItemImage } from '../utils/api';
 import { StepIndicator } from '../components/ui/StepIndicator';
 import { Button } from '../components/ui/button';
 
@@ -132,8 +133,16 @@ export default function CreateLostScreen() {
     try {
       setSubmitting(true);
 
-      // TODO: Upload photos to Supabase storage first
-      const imageUrl = formData.photos.length > 0 ? formData.photos[0] : undefined;
+      // Upload photo to Supabase storage if available
+      let imageUrl: string | undefined = undefined;
+      if (formData.photos.length > 0 && formData.photos[0]) {
+        try {
+          imageUrl = await uploadItemImage(formData.photos[0]);
+        } catch (error) {
+          console.error('Error uploading image:', error);
+          Alert.alert('Warning', 'Failed to upload image, but item will be posted without it.');
+        }
+      }
 
       // Format location
       const location = formData.lastSeenLocationDetails 
@@ -182,7 +191,17 @@ export default function CreateLostScreen() {
         <StepIndicator currentStep={step} totalSteps={3} />
       </View>
 
-      <ScrollView style={styles.content} contentContainerStyle={styles.scrollContent}>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
+      >
+        <ScrollView 
+          style={styles.content} 
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
         {/* Step 1: Basic Information */}
         {step === 1 && (
           <View style={styles.stepContainer}>
@@ -331,7 +350,7 @@ export default function CreateLostScreen() {
                   mode="time"
                   display={Platform.OS === 'ios' ? 'spinner' : 'default'}
                   onChange={(event, selectedTime) => {
-                    setShowTimePicker(Platform.OS === 'ios');
+                    setShowTimePicker(false);
                     if (selectedTime) {
                       setFormData({ ...formData, lastSeenTime: selectedTime });
                     }
@@ -432,6 +451,7 @@ export default function CreateLostScreen() {
           </View>
         )}
       </ScrollView>
+      </KeyboardAvoidingView>
 
       {/* Footer */}
       <View style={styles.footer}>
@@ -486,6 +506,7 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     padding: 24,
+    paddingBottom: 100,
   },
   stepContainer: {
     gap: 24,
@@ -512,6 +533,10 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '500',
     color: '#374151',
+  },
+  requiredAsterisk: {
+    color: '#dc2626',
+    fontWeight: '600',
   },
   optional: {
     fontSize: 13,

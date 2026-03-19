@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
+import { saveSession, getSession as getStoredSession, clearSession } from '../utils/sessionStore';
 import { supabase } from '../utils/client';
 import { Session, User } from '@supabase/supabase-js';
 import { Profile, getUserProfile } from '../utils/auth';
@@ -39,7 +40,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const { profile: userProfile, error } = await getUserProfile(userId);
       if (error) {
-        console.error('Error loading profile:', error);
+        // Only log error if it's not a "no profile found" error
+        if (error.code !== 'PGRST116') {
+          console.error('Error loading profile:', error);
+        }
+        // User doesn't have a profile yet (still in registration process)
         return;
       }
       setProfile(userProfile);
@@ -55,43 +60,64 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   useEffect(() => {
-    // Get initial session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-      
-      if (session?.user) {
-        loadProfile(session.user.id).finally(() => setLoading(false));
-      } else {
+    // Try to load session from SecureStore first
+    (async () => {
+      const storedSession = await getStoredSession();
+      if (storedSession) {
+        setSession(storedSession);
+        setUser(storedSession.user ?? null);
+        if (storedSession.user) {
+          await loadProfile(storedSession.user.id);
+        }
         setLoading(false);
+      } else {
+        // Fallback to Supabase session (in case SecureStore is empty)
+        supabase.auth.getSession().then(({ data: { session } }) => {
+          setSession(session);
+          setUser(session?.user ?? null);
+          if (session?.user) {
+            loadProfile(session.user.id).finally(() => setLoading(false));
+          } else {
+            setLoading(false);
+          }
+        });
       }
-    });
+    })();
 
     // Listen for auth changes
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
       setUser(session?.user ?? null);
-      
+      if (session) {
+        saveSession(session);
+      } else {
+        clearSession();
+      }
       if (session?.user) {
         loadProfile(session.user.id);
       } else {
         setProfile(null);
       }
     });
-
     return () => subscription.unsubscribe();
   }, []);
 
   const signOut = async () => {
     try {
-      await supabase.auth.signOut();
+      console.log('AuthContext: Signing out...');
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        console.error('Supabase signOut error:', error);
+        throw error;
+      }
+      await clearSession();
+      console.log('AuthContext: Session cleared');
       setSession(null);
       setUser(null);
       setProfile(null);
     } catch (error) {
       console.error('Error signing out:', error);
+      throw error;
     }
   };
 

@@ -5,13 +5,13 @@ import {
   TextInput,
   TouchableOpacity,
   FlatList,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   ActivityIndicator,
   Animated,
   Easing,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -20,6 +20,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { getItems, getUserClaims } from '../utils/api';
 import { Item as DBItem, Claim } from '../utils/client';
 import { useAuth } from '../contexts/AuthContext';
+import { useChatList } from '../hooks/useChat';
 
 type HomeScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'Home'>;
 
@@ -48,6 +49,7 @@ const categories = ['All', 'Phone', 'Wallet', 'ID', 'Keys', 'Bag', 'Notebook', '
 export default function HomeScreen() {
   const navigation = useNavigation<HomeScreenNavigationProp>();
   const { user } = useAuth();
+  const { chats, refetch: refetchChats } = useChatList(user?.id || null);
   const [activeTab, setActiveTab] = useState<'all' | 'lost' | 'found'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [showFilters, setShowFilters] = useState(false);
@@ -60,6 +62,18 @@ export default function HomeScreen() {
   const rotateAnim = useRef(new Animated.Value(0)).current;
   const overlayOpacity = useRef(new Animated.Value(0)).current;
   const menuItemsAnim = useRef(new Animated.Value(0)).current;
+
+  // Refresh chat list when screen gains focus (e.g., after marking messages as read)
+  useEffect(() => {
+    const unsubscribe = navigation.addListener('focus', () => {
+      console.log('[HomeScreen] Screen focused, refreshing chat list...');
+      if (refetchChats) {
+        refetchChats();
+      }
+    });
+
+    return unsubscribe;
+  }, [navigation, refetchChats]);
 
   const toggleFabMenu = () => {
     const nextState = !showFabMenu;
@@ -165,10 +179,7 @@ export default function HomeScreen() {
   };
 
   const filteredItems = items.filter((item) => {
-    // Hide all resolved items from everyone's feed
-    if (item.status === 'Resolved') {
-      return false;
-    }
+    // Note: Resolved items are already filtered out by the API
     
     if (user) {
       // Hide items where current user has an approved claim (as claimant)
@@ -275,39 +286,53 @@ export default function HomeScreen() {
             </View>
           </View>
           <Text style={styles.itemTitle}>{item.title}</Text>
-          <Text style={styles.itemDescription} numberOfLines={2}>
-            {item.description}
-          </Text>
+          {/* Show description for lost items OR if user owns the found item */}
+          {(item.type === 'lost' || isMyPost) && (
+            <Text style={styles.itemDescription} numberOfLines={2}>
+              {item.description}
+            </Text>
+          )}
+          {/* Show privacy notice for found items that are not owned by the user */}
+          {item.type === 'found' && !isMyPost && (
+            <View style={styles.privacyNotice}>
+              <MaterialCommunityIcons name="lock-outline" size={14} color="#6b7280" />
+              <Text style={styles.privacyNoticeText}>
+                Details hidden for privacy. Claim to view full information.
+              </Text>
+            </View>
+          )}
         </View>
-        <View style={styles.itemFooter}>
-          <View style={styles.locationRow}>
-            <MaterialCommunityIcons name="map-marker" size={16} color="#6b7280" />
-            <Text style={styles.locationText}>{item.location}</Text>
+        {/* Show location and date for lost items OR if user owns the found item */}
+        {(item.type === 'lost' || isMyPost) && (
+          <View style={styles.itemFooter}>
+            <View style={styles.locationRow}>
+              <MaterialCommunityIcons name="map-marker" size={16} color="#6b7280" />
+              <Text style={styles.locationText}>{item.location}</Text>
+            </View>
+            <Text style={styles.dateText}>
+              {new Date(item.date_lost_found).toLocaleDateString('en-US', { 
+                month: 'short', 
+                day: 'numeric' 
+              })}
+            </Text>
           </View>
-          <Text style={styles.dateText}>
-            {new Date(item.date_lost_found).toLocaleDateString('en-US', { 
-              month: 'short', 
-              day: 'numeric' 
-            })}
-          </Text>
-        </View>
+        )}
       </TouchableOpacity>
     );
   };
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: '#rgba(255, 255, 255, 0.9)' }}>
+      <View style={styles.container}>
       {/* Header */}
       <View style={styles.header}>
         <View style={styles.headerTop}>
           <View style={styles.headerLeft}>
             <View style={styles.logoContainer}>
-              <MaterialCommunityIcons name="city-variant" size={24} color="white" />
-              <MaterialCommunityIcons 
-                name="magnify" 
-                size={12} 
-                color="#fbbf24" 
-                style={styles.logoMagnify}
+              <Image 
+                source={require('../../assets/cc_icon.png')}
+                style={styles.logo}
+                resizeMode="contain"
               />
             </View>
             <View>
@@ -317,13 +342,17 @@ export default function HomeScreen() {
           </View>
           <View style={styles.headerRight}>
             <TouchableOpacity 
-              onPress={() => {
-                // TODO: Navigate to ChatList screen once implemented
-                console.log('Navigate to messages');
-              }}
+              onPress={() => navigation.navigate('ChatList')}
               style={styles.iconButton}
             >
               <MaterialCommunityIcons name="chat-outline" size={24} color="#6b7280" />
+              {chats.length > 0 && chats.some(chat => (chat.unreadCount || 0) > 0) && (
+                <View style={styles.notificationBadge}>
+                  <Text style={styles.notificationBadgeText}>
+                    {chats.reduce((sum, c) => sum + (c.unreadCount || 0), 0) > 99 ? '99+' : chats.reduce((sum, c) => sum + (c.unreadCount || 0), 0)}
+                  </Text>
+                </View>
+              )}
             </TouchableOpacity>
             <TouchableOpacity 
               onPress={() => navigation.navigate('MyActivity')}
@@ -521,6 +550,7 @@ export default function HomeScreen() {
           </TouchableOpacity>
         </Animated.View>
       </View>
+    </View>
     </SafeAreaView>
   );
 }
@@ -548,29 +578,25 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   logoContainer: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 12,
+  },
+  logo: {
     width: 40,
     height: 40,
-    backgroundColor: '#1e3a8a',
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 12,
-    position: 'relative',
-    overflow: 'hidden',
-  },
-  logoMagnify: {
-    position: 'absolute',
-    right: 4,
-    bottom: 4,
   },
   appName: {
-    fontSize: 20,
+    fontSize: 18,
     fontWeight: 'bold',
-    color: '#0f172a',
+    color: '#1e3a8a',
   },
   userRole: {
-    fontSize: 14,
-    color: '#6b7280',
+    fontSize: 12,
+    color: '#64748b',
   },
   headerRight: {
     flexDirection: 'row',
@@ -579,6 +605,26 @@ const styles = StyleSheet.create({
   },
   iconButton: {
     paddingLeft: 12,
+    position: 'relative',
+  },
+  notificationBadge: {
+    position: 'absolute',
+    top: -4,
+    right: -4,
+    backgroundColor: '#ef4444',
+    borderRadius: 10,
+    minWidth: 20,
+    height: 20,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 5,
+    borderWidth: 2,
+    borderColor: 'white',
+  },
+  notificationBadgeText: {
+    color: 'white',
+    fontSize: 11,
+    fontWeight: 'bold',
   },
   tabs: {
     flexDirection: 'row',
@@ -793,6 +839,25 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#6b7280',
     marginBottom: 8,
+  },
+  privacyNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#f9fafb',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 8,
+    gap: 8,
+    borderWidth: 1,
+    borderColor: '#e5e7eb',
+    marginTop: 4,
+    marginBottom: 8,
+  },
+  privacyNoticeText: {
+    flex: 1,
+    fontSize: 12,
+    color: '#6b7280',
+    lineHeight: 16,
   },
   itemFooter: {
     flexDirection: 'row',

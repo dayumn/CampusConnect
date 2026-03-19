@@ -1,13 +1,14 @@
 {
   "expo": {
-    "name": "CampusConnect",
+    "name": "Campus Connect",
     "slug": "CampusConnect",
     "version": "1.0.0",
     "sdkVersion": "54.0.0",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/CampusConnect.png",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
+    "scheme": "campusconnect",
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
@@ -29,6 +30,11 @@
     },
     "plugins": [
       "expo-secure-store"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "a098adc9-b8ca-4843-87d9-6b6ecb71d475"
+      }
+    }
   }
 }

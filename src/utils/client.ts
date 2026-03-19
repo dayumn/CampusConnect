@@ -63,6 +63,8 @@ export interface Claim {
   status: 'Pending' | 'Approved' | 'Rejected';
   owner_confirmed: boolean;
   claimant_confirmed: boolean;
+  owner_confirmed_at: string | null;
+  claimant_confirmed_at: string | null;
   answers: Record<string, string> | null;
   supporting_photo_url: string | null;
   additional_info: string | null;
@@ -88,7 +90,11 @@ export interface Message {
   id: string;
   chat_id: string;
   sender_id: string;
+  recipient_id?: string | null;
   content: string;
+  is_read?: boolean;
   created_at: string;
+  disappear_after?: number | null;
+  is_system_message?: boolean;
   profile?: Profile;
 }

@@ -4,18 +4,20 @@ import {
   Text,
   TouchableOpacity,
   ScrollView,
-  SafeAreaView,
   StyleSheet,
   ActivityIndicator,
+  Alert,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { getItemById, getUserClaims } from '../utils/api';
+import { getItemById, getUserClaims, confirmHandover } from '../utils/api';
 import { useAuth } from '../contexts/AuthContext';
 import { Item, Claim } from '../utils/client';
+import { getOrCreateChat } from '../services/chatService';
 
 type ItemDetailRouteProp = RouteProp<RootStackParamList, 'ItemDetail'>;
 type ItemDetailNavigationProp = NativeStackNavigationProp<RootStackParamList, 'ItemDetail'>;
@@ -29,6 +31,7 @@ export default function ItemDetailScreen() {
   const [item, setItem] = useState<Item | null>(null);
   const [loading, setLoading] = useState(true);
   const [userClaims, setUserClaims] = useState<Claim[]>([]);
+  const [processingConfirmation, setProcessingConfirmation] = useState(false);
 
   useEffect(() => {
     loadItem();
@@ -52,11 +55,84 @@ export default function ItemDetailScreen() {
   const loadUserClaims = async () => {
     if (!user) return;
     try {
+      console.log('ItemDetailScreen: Loading user claims for user:', user.id);
       const claims = await getUserClaims(user.id);
+      console.log('ItemDetailScreen: Loaded', claims.length, 'claims');
+      if (claims.length > 0) {
+        console.log('ItemDetailScreen: First claim status:', claims[0]?.status);
+      }
       setUserClaims(claims);
     } catch (error) {
       console.error('Error loading claims:', error);
     }
+  };
+
+  const handleConfirmHandover = async () => {
+    if (!existingClaim) return;
+    
+    const isFound = item?.type === 'found';
+    const ownerAlreadyConfirmed = existingClaim.owner_confirmed;
+    
+    Alert.alert(
+      'Confirm Handover',
+      `Are you sure you have ${isFound ? 'received' : 'returned'} this item?\n\n` +
+      'By confirming, you acknowledge that the item has been physically handed over. ' +
+      `Once both you and the ${isFound ? 'finder' : 'owner'} confirm, the claim will be automatically approved and the item will be removed from the main feed.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { 
+          text: `Yes, I've ${isFound ? 'Received It' : 'Returned It'}`,
+          style: 'default',
+          onPress: async () => {
+            try {
+              setProcessingConfirmation(true);
+              console.log('ItemDetailScreen: Starting confirmation for claim:', existingClaim.id);
+              console.log('ItemDetailScreen: Owner already confirmed?', ownerAlreadyConfirmed);
+              
+              const result = await confirmHandover(existingClaim.id, false); // false = is claimant
+              
+              console.log('ItemDetailScreen: Confirmation result:', result);
+              
+              // Check if transaction is complete (both parties confirmed)
+              if (result.isComplete) {
+                console.log('ItemDetailScreen: Transaction complete!');
+                // Both parties confirmed - claim is approved and item is resolved
+                Alert.alert(
+                  'Transaction Complete! 🎉',
+                  `The handover is complete! The claim has been approved and the item has been removed from the feed. You can view this transaction in your Activity history.`,
+                  [{ 
+                    text: 'OK', 
+                    onPress: () => { 
+                      // Navigate back to home to refresh the feed
+                      navigation.navigate('Home');
+                    } 
+                  }]
+                );
+              } else {
+                console.log('ItemDetailScreen: Waiting for other party');
+                // Reload data to show updated state
+                await loadUserClaims();
+                
+                // Only claimant confirmed, waiting for owner
+                Alert.alert(
+                  'Handover Confirmed',
+                  `You have confirmed the handover. Once the ${isFound ? 'finder' : 'owner'} also confirms, the claim will be approved and the item will be removed from the feed.`,
+                  [{ text: 'OK', onPress: () => {} }]
+                );
+              }
+            } catch (error: any) {
+              console.error('Error confirming handover:', error);
+              Alert.alert(
+                'Error', 
+                `Failed to confirm handover: ${error.message || 'Unknown error'}. Please check the console for details.`
+              );
+            } finally {
+              setProcessingConfirmation(false);
+            }
+          }
+        }
+      ]
+    );
   };
 
   if (loading) {
@@ -175,12 +251,14 @@ export default function ItemDetailScreen() {
                   </Text>
                 </View>
                 <View style={styles.detailRow}>
-                  <MaterialCommunityIcons 
-                    name={item.status === 'Open' ? 'progress-clock' : 'check-circle'} 
-                    size={20} 
-                    color={item.status === 'Open' ? '#f59e0b' : '#10b981'} 
-                  />
-                  <Text style={styles.detailText}>{item.status}</Text>
+                  <MaterialCommunityIcons name="clock-outline" size={20} color="#6b7280" />
+                  <Text style={styles.detailText}>
+                    {new Date(item.date_lost_found).toLocaleTimeString('en-US', { 
+                      hour: 'numeric', 
+                      minute: '2-digit',
+                      hour12: true 
+                    })}
+                  </Text>
                 </View>
               </View>
             </>
@@ -253,28 +331,164 @@ export default function ItemDetailScreen() {
                     </View>
                   </TouchableOpacity>
                 ) : (
-                  <View style={styles.disabledButton}>
-                    <MaterialCommunityIcons 
-                      name="check-circle" 
-                      size={20} 
-                      color="#6b7280" 
-                    />
-                    <Text style={styles.disabledButtonText}>
-                      {existingClaim?.status === 'Approved' 
-                        ? (isLost ? 'Return Approved - Check Activity' : 'Claim Approved - Check Activity')
-                        : existingClaim?.status === 'Pending'
-                        ? (isLost ? 'Return Pending - Awaiting Review' : 'Claim Pending - Awaiting Review')
-                        : (isLost ? 'You already submitted a return' : 'You already claimed this item')}
-                    </Text>
-                  </View>
+                  <>
+                    <View style={styles.disabledButton}>
+                      <MaterialCommunityIcons 
+                        name="check-circle" 
+                        size={20} 
+                        color="#6b7280" 
+                      />
+                      <Text style={styles.disabledButtonText}>
+                        {existingClaim?.status === 'Approved' 
+                          ? (isLost ? 'Return Approved - Check Activity' : 'Claim Approved - Check Activity')
+                          : existingClaim?.status === 'Pending'
+                          ? (isLost ? 'Return Pending - Awaiting Review' : 'Claim Pending - Awaiting Review')
+                          : (isLost ? 'You already submitted a return' : 'You already claimed this item')}
+                      </Text>
+                    </View>
+
+                    {/* Two-Way Confirmation Section */}
+                    {existingClaim?.status === 'Pending' && (
+                      <View style={styles.confirmationCard}>
+                        <View style={styles.confirmationHeader}>
+                          <MaterialCommunityIcons name="handshake" size={24} color="#1e3a8a" />
+                          <Text style={styles.confirmationTitle}>Handover Confirmation</Text>
+                        </View>
+
+                        <View style={styles.confirmationStatusRow}>
+                          <View style={styles.confirmationStatusItem}>
+                            <MaterialCommunityIcons 
+                              name={existingClaim.owner_confirmed ? 'check-circle' : 'clock-outline'} 
+                              size={20} 
+                              color={existingClaim.owner_confirmed ? '#10b981' : '#f59e0b'} 
+                            />
+                            <Text style={styles.confirmationStatusLabel}>
+                              {isLost ? 'Owner' : 'Finder'}: {existingClaim.owner_confirmed ? 'Confirmed' : 'Pending'}
+                            </Text>
+                          </View>
+                          <View style={styles.confirmationStatusItem}>
+                            <MaterialCommunityIcons 
+                              name={existingClaim.claimant_confirmed ? 'check-circle' : 'clock-outline'} 
+                              size={20} 
+                              color={existingClaim.claimant_confirmed ? '#10b981' : '#f59e0b'} 
+                            />
+                            <Text style={styles.confirmationStatusLabel}>
+                              You: {existingClaim.claimant_confirmed ? 'Confirmed' : 'Pending'}
+                            </Text>
+                          </View>
+                        </View>
+
+                        {/* Show waiting message if owner hasn't confirmed yet */}
+                        {!existingClaim.owner_confirmed && (
+                          <View style={styles.confirmationWaiting}>
+                            <MaterialCommunityIcons name="clock-alert-outline" size={20} color="#f59e0b" />
+                            <Text style={styles.confirmationWaitingText}>
+                              Waiting for the {isLost ? 'owner' : 'finder'} to confirm they've handed over the item. You'll be able to confirm once they do.
+                            </Text>
+                          </View>
+                        )}
+
+                        {/* Show alert when owner confirmed but claimant hasn't */}
+                        {existingClaim.owner_confirmed && !existingClaim.claimant_confirmed && (
+                          <View style={styles.confirmationAlert}>
+                            <MaterialCommunityIcons name="alert-circle" size={20} color="#f59e0b" />
+                            <Text style={styles.confirmationAlertText}>
+                              The {isLost ? 'owner' : 'finder'} has confirmed the handover. Please confirm once you've {isLost ? 'returned' : 'received'} the item.
+                            </Text>
+                          </View>
+                        )}
+
+                        <View style={styles.confirmationInfo}>
+                          <MaterialCommunityIcons name="information" size={18} color="#6b7280" />
+                          <Text style={styles.confirmationInfoText}>
+                            Both parties must confirm the physical handover to complete the process.
+                          </Text>
+                        </View>
+
+                        {/* Only show button if owner has confirmed first */}
+                        {existingClaim.owner_confirmed && (
+                          <TouchableOpacity
+                            style={[
+                              styles.confirmHandoverButton,
+                              existingClaim.claimant_confirmed && styles.confirmHandoverButtonDisabled
+                            ]}
+                            onPress={handleConfirmHandover}
+                            disabled={processingConfirmation || existingClaim.claimant_confirmed}
+                            activeOpacity={0.7}
+                          >
+                            {processingConfirmation ? (
+                              <ActivityIndicator size="small" color="white" />
+                            ) : (
+                              <>
+                                <MaterialCommunityIcons 
+                                  name={existingClaim.claimant_confirmed ? 'check-circle' : 'hand-okay'} 
+                                  size={20} 
+                                  color="white" 
+                                />
+                                <Text style={styles.confirmHandoverButtonText}>
+                                  {existingClaim.claimant_confirmed 
+                                    ? 'You Confirmed Handover' 
+                                    : `I've ${isLost ? 'Returned' : 'Received'} the Item`}
+                                </Text>
+                              </>
+                            )}
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    )}
+                  </>
                 )}
 
                 <TouchableOpacity
                   style={styles.secondaryButton}
                   activeOpacity={0.8}
-                  onPress={() => {
-                    // Navigate to chat with owner
-                    console.log('Message owner');
+                  onPress={async () => {
+                    if (!user || !item) return;
+                    
+                    if (user.id === item.posted_by) {
+                      Alert.alert('Info', 'You cannot message yourself.');
+                      return;
+                    }
+                    
+                    try {
+                      console.log('Attempting to create chat:', {
+                        itemId: item.id,
+                        currentUserId: user.id,
+                        otherUserId: item.posted_by,
+                        hasProfile: !!item.profile,
+                        profileData: item.profile
+                      });
+                      
+                      const { chat, error } = await getOrCreateChat(
+                        item.id,
+                        user.id,
+                        item.posted_by!
+                      );
+                      
+                      if (error) {
+                        console.error('Chat error details:', {
+                          error,
+                          currentUserId: user.id,
+                          otherUserId: item.posted_by,
+                          itemId: item.id
+                        });
+                        Alert.alert('Error', 'Failed to start chat. Please try again.');
+                        return;
+                      }
+                      
+                      if (chat) {
+                        navigation.navigate('Chat', {
+                          chatId: chat.id,
+                          otherUser: {
+                            id: item.posted_by!,
+                            pseudonym: item.profile?.pseudonym || 'Reporter',
+                          },
+                        });
+                      }
+                    } catch (error) {
+                      Alert.alert('Error', 'An unexpected error occurred.');
+                      console.error('Chat error:', error);
+                    }
                   }}
                 >
                   <View style={styles.buttonContent}>
@@ -623,5 +837,102 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     fontSize: 15,
     marginLeft: 8,
+  },
+  confirmationCard: {
+    backgroundColor: '#f8fafc',
+    borderWidth: 2,
+    borderColor: '#e5e7eb',
+    borderRadius: 12,
+    padding: 16,
+    marginTop: 12,
+  },
+  confirmationHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 16,
+  },
+  confirmationTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#0f172a',
+  },
+  confirmationStatusRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    marginBottom: 12,
+  },
+  confirmationStatusItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  confirmationStatusLabel: {
+    fontSize: 14,
+    color: '#6b7280',
+    fontWeight: '500',
+  },
+  confirmationAlert: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: '#fef3c7',
+    padding: 12,
+    borderRadius: 8,
+    marginBottom: 12,
+  },
+  confirmationAlertText: {
+    flex: 1,
+    fontSize: 13,
+    color: '#92400e',
+    lineHeight: 18,
+  },
+  confirmationWaiting: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: '#fef3c7',
+    padding: 12,
+    borderRadius: 8,
+    marginBottom: 12,
+  },
+  confirmationWaitingText: {
+    flex: 1,
+    fontSize: 13,
+    color: '#92400e',
+    lineHeight: 18,
+  },
+  confirmationInfo: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: '#f1f5f9',
+    padding: 12,
+    borderRadius: 8,
+    marginBottom: 12,
+  },
+  confirmationInfoText: {
+    flex: 1,
+    fontSize: 13,
+    color: '#475569',
+    lineHeight: 18,
+  },
+  confirmHandoverButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#10b981',
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    borderRadius: 10,
+  },
+  confirmHandoverButtonDisabled: {
+    backgroundColor: '#6b7280',
+  },
+  confirmHandoverButtonText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: 'white',
   },
 });

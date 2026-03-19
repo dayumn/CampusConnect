@@ -1,0 +1,42 @@
+{
+  "cli": {
+    "version": ">= 16.28.0",
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://hvnhinpqvxhrazpdrsnu.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imh2bmhpbnBxdnhocmF6cGRyc251Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjczMjkzMjAsImV4cCI6MjA4MjkwNTMyMH0.rLgUTEs1LPhvib_G_TZh4XVb1f_M0SqeZ0HK5UswUCQ"
+      }
+    },
+    "preview": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://hvnhinpqvxhrazpdrsnu.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imh2bmhpbnBxdnhocmF6cGRyc251Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjczMjkzMjAsImV4cCI6MjA4MjkwNTMyMH0.rLgUTEs1LPhvib_G_TZh4XVb1f_M0SqeZ0HK5UswUCQ"
+      }
+    },
+    "production": {
+      "autoIncrement": true,
+      "android": {
+        "buildType": "app-bundle"
+      },
+      "ios": {
+        "resourceClass": "m-medium"
+      },
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://hvnhinpqvxhrazpdrsnu.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imh2bmhpbnBxdnhocmF6cGRyc251Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjczMjkzMjAsImV4cCI6MjA4MjkwNTMyMH0.rLgUTEs1LPhvib_G_TZh4XVb1f_M0SqeZ0HK5UswUCQ"
+      }
+    }
+  },
+  "submit": {
+    "production": {}
+  }
+}

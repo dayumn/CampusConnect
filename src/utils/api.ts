@@ -1,4 +1,5 @@
 import { supabase, Profile, Item, VerificationQuestion, Claim, Chat, Message } from './client';
+import * as FileSystem from 'expo-file-system/legacy';
 
 // Auth functions
 export async function signUp(email: string, password: string, pseudonym: string, studentId: string) {
@@ -141,6 +142,7 @@ export async function getItems(): Promise<Item[]> {
       *,
       profile:profiles(*)
     `)
+    .neq('status', 'Resolved')
     .order('created_at', { ascending: false });
 
   if (error) throw error;
@@ -200,28 +202,58 @@ export async function getUserItems(userId: string): Promise<Item[]> {
     .from('items')
     .select('*')
     .eq('posted_by', userId)
+    .neq('status', 'Resolved')
     .order('created_at', { ascending: false });
 
   if (error) throw error;
   return data || [];
 }
 
-export async function uploadItemImage(file: File): Promise<string> {
-  const fileExt = file.name.split('.').pop();
-  const fileName = `${Date.now()}-${Math.random().toString(36).substring(7)}.${fileExt}`;
-  const filePath = `item-images/${fileName}`;
+export async function uploadItemImage(uri: string): Promise<string> {
+  try {
+    console.log('Starting image upload for URI:', uri);
+    
+    // Create a unique filename
+    const fileName = `${Date.now()}-${Math.random().toString(36).substring(7)}.jpg`;
+    const filePath = `item-images/${fileName}`;
 
-  const { error: uploadError } = await supabase.storage
-    .from('campus-connect-uploads')
-    .upload(filePath, file);
+    // For React Native, use FormData with the file URI
+    const formData = new FormData();
+    formData.append('file', {
+      uri: uri,
+      name: fileName,
+      type: 'image/jpeg',
+    } as any);
 
-  if (uploadError) throw uploadError;
+    console.log('FormData created for file:', fileName);
 
-  const { data: { publicUrl } } = supabase.storage
-    .from('campus-connect-uploads')
-    .getPublicUrl(filePath);
+    // Upload to Supabase Storage using FormData
+    const { data, error: uploadError } = await supabase.storage
+      .from('campus-connect-uploads')
+      .upload(filePath, formData, {
+        contentType: 'image/jpeg',
+        cacheControl: '3600',
+        upsert: false,
+      });
 
-  return publicUrl;
+    if (uploadError) {
+      console.error('Upload error:', uploadError);
+      throw uploadError;
+    }
+
+    console.log('Upload successful:', data);
+
+    // Get public URL
+    const { data: { publicUrl } } = supabase.storage
+      .from('campus-connect-uploads')
+      .getPublicUrl(filePath);
+
+    console.log('Image uploaded successfully:', publicUrl);
+    return publicUrl;
+  } catch (error) {
+    console.error('Error uploading image:', error);
+    throw error;
+  }
 }
 
 // Verification questions
@@ -291,6 +323,8 @@ export async function getClaims(itemId: string): Promise<Claim[]> {
 }
 
 export async function getUserClaims(userId: string): Promise<Claim[]> {
+  // Add timestamp to prevent caching
+  const timestamp = Date.now();
   const { data, error } = await supabase
     .from('claims')
     .select(`
@@ -301,6 +335,7 @@ export async function getUserClaims(userId: string): Promise<Claim[]> {
     .order('created_at', { ascending: false });
 
   if (error) throw error;
+  console.log(`getUserClaims fetched at ${timestamp}:`, data?.length, 'claims');
   return data || [];
 }
 
@@ -308,48 +343,123 @@ export async function confirmHandover(
   claimId: string,
   isOwner: boolean
 ) {
-  // Get the claim first
+  console.log('=== CONFIRM HANDOVER START ===');
+  console.log('Claim ID:', claimId);
+  console.log('Is Owner:', isOwner);
+
+  // Get the claim first to check current confirmation states
   const { data: claim, error: getClaimError } = await supabase
     .from('claims')
-    .select('owner_confirmed, claimant_confirmed, item_id')
+    .select('owner_confirmed, claimant_confirmed, item_id, status')
     .eq('id', claimId)
     .single();
 
-  if (getClaimError) throw getClaimError;
+  if (getClaimError) {
+    console.error('Error fetching claim:', getClaimError);
+    throw getClaimError;
+  }
 
-  // Update the appropriate confirmation field
+  console.log('Current claim state:', {
+    owner_confirmed: claim.owner_confirmed,
+    claimant_confirmed: claim.claimant_confirmed,
+    status: claim.status,
+    item_id: claim.item_id
+  });
+
+  // Check if OTHER party has already confirmed (before we update)
+  const otherPartyAlreadyConfirmed = isOwner 
+    ? claim.claimant_confirmed  // if owner is confirming, check if claimant confirmed
+    : claim.owner_confirmed;    // if claimant is confirming, check if owner confirmed
+
+  console.log('Other party already confirmed:', otherPartyAlreadyConfirmed);
+
+  // Update the appropriate confirmation field with timestamp
   const updateData = isOwner 
-    ? { owner_confirmed: true }
-    : { claimant_confirmed: true };
+    ? { owner_confirmed: true, owner_confirmed_at: new Date().toISOString() }
+    : { claimant_confirmed: true, claimant_confirmed_at: new Date().toISOString() };
 
-  const { error: updateError } = await supabase
+  console.log('Updating claim with:', updateData);
+
+  const { data: confirmData, error: updateError } = await supabase
     .from('claims')
     .update(updateData)
-    .eq('id', claimId);
+    .eq('id', claimId)
+    .select();
 
-  if (updateError) throw updateError;
+  if (updateError) {
+    console.error('Error updating claim confirmation:', updateError);
+    throw updateError;
+  }
 
-  // Check if both parties have confirmed
-  const bothConfirmed = isOwner 
-    ? claim.claimant_confirmed && true // owner just confirmed
-    : claim.owner_confirmed && true;   // claimant just confirmed
+  if (!confirmData || confirmData.length === 0) {
+    console.error('⚠️ UPDATE RETURNED NO ROWS - RLS policy may be blocking this update!');
+    throw new Error('Failed to update claim confirmation. Permission denied or claim not found.');
+  }
 
-  // If both confirmed, mark as approved and resolve item
-  if (bothConfirmed) {
-    const { error: statusError } = await supabase
+  console.log('Claim confirmation updated successfully:', confirmData[0]);
+
+  // If the other party had already confirmed, both parties have now confirmed
+  // So we should approve the claim and resolve the item
+  if (otherPartyAlreadyConfirmed) {
+    console.log('Both parties confirmed! Approving claim and resolving item...');
+    
+    // Update claim status to Approved
+    const { data: approveData, error: statusError } = await supabase
       .from('claims')
       .update({ status: 'Approved' })
-      .eq('id', claimId);
+      .eq('id', claimId)
+      .select();
 
-    if (statusError) throw statusError;
+    if (statusError) {
+      console.error('Error approving claim:', statusError);
+      throw statusError;
+    }
+
+    if (!approveData || approveData.length === 0) {
+      console.error('⚠️ APPROVE UPDATE RETURNED NO ROWS - RLS policy may be blocking!');
+      throw new Error('Failed to approve claim. Permission denied.');
+    }
+
+    console.log('Claim approved successfully:', approveData[0].status);
 
     // Mark item as resolved
-    const { error: itemError } = await supabase
+    const { data: itemData, error: itemError } = await supabase
       .from('items')
       .update({ status: 'Resolved' })
-      .eq('id', claim.item_id);
+      .eq('id', claim.item_id)
+      .select();
 
-    if (itemError) throw itemError;
+    if (itemError) {
+      console.error('Error resolving item:', itemError);
+      throw itemError;
+    }
+
+    if (!itemData || itemData.length === 0) {
+      console.error('⚠️ ITEM UPDATE RETURNED NO ROWS - RLS policy may be blocking!');
+      throw new Error('Failed to resolve item. Permission denied.');
+    }
+
+    console.log('Item resolved successfully:', itemData[0].status);
+    console.log('=== TRANSACTION COMPLETE ===');
+    
+    // Fetch and return the fresh claim data with item details
+    const { data: updatedClaim, error: fetchError } = await supabase
+      .from('claims')
+      .select('*, item:items(*)')
+      .eq('id', claimId)
+      .single();
+    
+    if (fetchError) {
+      console.error('Error fetching updated claim:', fetchError);
+    } else {
+      console.log('Fetched updated claim, status:', updatedClaim?.status, 'claimant_confirmed:', updatedClaim?.claimant_confirmed);
+    }
+    
+    return { isComplete: true, claim: updatedClaim };
+  } else {
+    console.log('Waiting for other party to confirm');
+    console.log('=== HANDOVER PARTIALLY CONFIRMED ===');
+    return { isComplete: false };
   }
 }
 
@@ -402,9 +512,9 @@ export async function createChat(itemId: string, otherUserId: string): Promise<C
   const user = await getCurrentUser();
   if (!user) throw new Error('User not authenticated');
 
-  // Chat expires after 48 hours
+  // Chat expires after 24 hours
   const expiresAt = new Date();
-  expiresAt.setHours(expiresAt.getHours() + 48);
+  expiresAt.setHours(expiresAt.getHours() + 24);
 
   const { data, error } = await supabase
     .from('chats')

@@ -43,7 +43,79 @@ export async function signIn(email: string, password: string): Promise<AuthRespo
 }
 
 /**
- * Sign up with email and password
+ * Check if pseudonym already exists
+ */
+export async function checkPseudonymExists(pseudonym: string): Promise<boolean> {
+  const formattedPseudonym = pseudonym.startsWith('@') ? pseudonym : `@${pseudonym}`;
+  
+  try {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('id')
+      .eq('pseudonym', formattedPseudonym)
+      .maybeSingle();
+    
+    if (error) {
+      console.error('Error checking pseudonym:', error);
+      return false; // Return false on error to allow user to proceed (will be caught at signup)
+    }
+    
+    // Return true if data exists (pseudonym is taken)
+    return !!data;
+  } catch (err) {
+    console.error('Exception checking pseudonym:', err);
+    return false;
+  }
+}
+
+/**
+ * Send verification code to email using Supabase OTP
+ */
+export async function sendVerificationCode(email: string): Promise<{ error: string | null }> {
+  try {
+    // Use Supabase's built-in OTP system
+    const { error } = await supabase.auth.signInWithOtp({
+      email: email,
+    });
+
+    if (error) {
+      console.error('Email error:', error);
+      return { error: 'Failed to send verification email' };
+    }
+
+    return { error: null };
+  } catch (err: any) {
+    console.error('Exception sending verification code:', err);
+    return { error: err.message || 'Failed to send verification code' };
+  }
+}
+
+/**
+ * Verify email code using Supabase OTP
+ */
+export async function verifyEmailCode(email: string, code: string): Promise<{ verified: boolean; error: string | null }> {
+  try {
+    const { data, error } = await supabase.auth.verifyOtp({
+      email: email,
+      token: code,
+      type: 'signup',
+    });
+
+    if (error) {
+      console.error('Verification error:', error);
+      return { verified: false, error: 'Invalid or expired code' };
+    }
+
+    // Keep the session active - user will continue registration
+    return { verified: true, error: null };
+  } catch (err: any) {
+    console.error('Exception verifying code:', err);
+    return { verified: false, error: err.message || 'Verification failed' };
+  }
+}
+
+/**
+ * Complete registration by creating profile (account already exists from OTP)
  */
 export async function signUp(
   email: string,
@@ -53,37 +125,63 @@ export async function signUp(
   idDocumentUrl?: string
 ): Promise<AuthResponse> {
   try {
-    const { data, error } = await supabase.auth.signUp({
-      email,
-      password,
+    // Check if pseudonym already exists
+    const pseudonymExists = await checkPseudonymExists(pseudonym);
+    if (pseudonymExists) {
+      return {
+        user: null,
+        session: null,
+        error: { 
+          message: 'This pseudonym is already taken. Please choose a different one.',
+          name: 'PseudonymError',
+          status: 400
+        } as AuthError
+      };
+    }
+
+    // Sign in with the email and password (account already created during OTP)
+    const { data: signInData, error: signInError } = await supabase.auth.signInWithPassword({
+      email: email,
+      password: password,
     });
 
-    if (error) {
-      // Check if it's a duplicate email error
-      if (error.message.includes('already') || error.status === 422) {
-        return { 
-          user: null, 
-          session: null, 
-          error: { 
-            ...error, 
-            message: 'This email is already registered. Please sign in instead.' 
-          } as AuthError 
+    if (signInError) {
+      console.error('Sign in error:', signInError);
+      return { user: null, session: null, error: signInError };
+    }
+
+    // Create profile if sign in was successful
+    if (signInData.user) {
+      try {
+        // Wait a moment for the session to be fully established
+        await new Promise(resolve => setTimeout(resolve, 500));
+        
+        await createProfile(signInData.user.id, email, studentId, pseudonym, idDocumentUrl);
+        
+        return { user: signInData.user, session: signInData.session, error: null };
+      } catch (profileError: any) {
+        console.error('Profile creation error:', profileError);
+        
+        // Return error with specific message
+        const errorMessage = profileError.message?.includes('pseudonym') 
+          ? 'This pseudonym is already taken. Please choose a different one.'
+          : profileError.message?.includes('security policy')
+          ? 'Account setup incomplete. Please run CLEAN_RLS_POLICIES.sql in your Supabase dashboard.'
+          : 'Failed to create profile. Please try again.';
+        
+        return {
+          user: null,
+          session: null,
+          error: {
+            message: errorMessage,
+            name: 'ProfileError',
+            status: 400
+          } as AuthError
         };
       }
-      return { user: null, session: null, error };
     }
 
-    // Create profile if signup was successful
-    if (data.user) {
-      try {
-        await createProfile(data.user.id, email, studentId, pseudonym, idDocumentUrl);
-      } catch (profileError: any) {
-        // If profile creation fails, still return the user but with an error
-        console.error('Profile creation error:', profileError);
-      }
-    }
-
-    return { user: data.user, session: data.session, error: null };
+    return { user: signInData.user, session: signInData.session, error: null };
   } catch (err: any) {
     return {
       user: null,
@@ -195,9 +293,13 @@ async function createProfile(
     if (insertError) {
       console.error('Failed to create profile via insert:', insertError);
       
-      // Provide user-friendly error message for RLS policy violations
+      // Provide user-friendly error messages
       if (insertError.code === '42501') {
         throw new Error('Profile creation blocked by security policy. Please run the SQL setup in SUPABASE_RLS_FIX.md');
+      }
+      
+      if (insertError.code === '23505' && insertError.message.includes('pseudonym')) {
+        throw new Error('This pseudonym is already taken. Please choose a different one.');
       }
       
       throw insertError;

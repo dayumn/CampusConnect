@@ -4,7 +4,6 @@ import {
   Text,
   TouchableOpacity,
   ScrollView,
-  SafeAreaView,
   ActivityIndicator,
   StyleSheet,
   TextInput,
@@ -12,6 +11,7 @@ import {
   Modal,
   RefreshControl,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useAuth } from '../contexts/AuthContext';
@@ -66,8 +66,19 @@ export default function ProfileScreen() {
   };
 
   const handleLogout = async () => {
-    await signOut();
-    navigation.navigate('Login' as never);
+    try {
+      console.log('Logging out...');
+      await signOut();
+      console.log('Sign out successful, resetting navigation...');
+      // Reset navigation stack to prevent going back to authenticated screens
+      navigation.reset({
+        index: 0,
+        routes: [{ name: 'Welcome' as never }],
+      });
+    } catch (error) {
+      console.error('Logout error:', error);
+      Alert.alert('Error', 'Failed to log out. Please try again.');
+    }
   };
 
   const getAvatarLetter = () => {
@@ -142,7 +153,8 @@ export default function ProfileScreen() {
   );
 
   return (
-    <SafeAreaView style={styles.container}>
+  <SafeAreaView style={{ flex: 1, backgroundColor: '#f8fafc' }}>
+      <View style={styles.container}>
       <ScrollView 
         style={styles.scrollView}
         refreshControl={
@@ -253,7 +265,8 @@ export default function ProfileScreen() {
           </View>
         </View>
       </Modal>
-    </SafeAreaView>
+    </View>
+  </SafeAreaView>
   );
 }
 

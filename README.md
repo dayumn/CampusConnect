@@ -80,7 +80,7 @@ See **[TEST_ACCOUNTS.md](./TEST_ACCOUNTS.md)** for all 5 test accounts and usage
 - ✅ **Approve/Reject** - Owners review and decide
 
 ### Communication
-- 💬 **Temporary chat** - 48-hour expiration for safety
+- 💬 **Chat** - automatic 24-hour deletion for safety
 - 🔔 **Contact info warnings** - Alert when sharing phone/email
 - 🛡️ **Monitored messaging** - School staff can review if needed
 

@@ -2,12 +2,12 @@ import 'dotenv/config';
 
 export default {
   expo: {
-    name: 'CampusConnect',
+    name: 'Campus Connect',
     slug: 'CampusConnect',
     version: '1.0.0',
     sdkVersion: '54.0.0',
     orientation: 'portrait',
-    icon: './assets/icon.png',
+    icon: './assets/cc_icon.png',
     userInterfaceStyle: 'light',
     newArchEnabled: true,
     splash: {
@@ -19,20 +19,26 @@ export default {
       supportsTablet: true,
     },
     android: {
+      package: 'com.enyad.campusconnect',
       adaptiveIcon: {
-        foregroundImage: './assets/adaptive-icon.png',
+        foregroundImage: './assets/cc_icon.png',
         backgroundColor: '#ffffff',
       },
       edgeToEdgeEnabled: true,
       predictiveBackGestureEnabled: false,
     },
     web: {
-      favicon: './assets/favicon.png',
+      favicon: './assets/cc_icon.png',
     },
     plugins: ['expo-secure-store'],
     extra: {
-      supabaseUrl: process.env.EXPO_PUBLIC_SUPABASE_URL || 'https://hvnhinpqvxhrazpdrsnu.supabase.co',
-      supabaseAnonKey: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imh2bmhpbnBxdnhocmF6cGRyc251Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjczMjkzMjAsImV4cCI6MjA4MjkwNTMyMH0.rLgUTEs1LPhvib_G_TZh4XVb1f_M0SqeZ0HK5UswUCQ',
+      eas: {
+        projectId: 'a098adc9-b8ca-4843-87d9-6b6ecb71d475',
+      },
+      // SECURITY: API keys must be provided via environment variables
+      // Create a .env file with EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_ANON_KEY
+      supabaseUrl: process.env.EXPO_PUBLIC_SUPABASE_URL,
+      supabaseAnonKey: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY,
     },
   },
 };

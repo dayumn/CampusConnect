@@ -107,17 +107,9 @@ CREATE POLICY "Users can update own items"
   USING (posted_by = auth.uid());
 
 -- Verification questions policies
-CREATE POLICY "Questions viewable by item owner and claimants"
+CREATE POLICY "Questions viewable by everyone"
   ON public.verification_questions FOR SELECT
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.items
-      WHERE items.id = verification_questions.item_id
-      AND (items.posted_by = auth.uid() OR items.id IN (
-        SELECT item_id FROM public.claims WHERE claimant_id = auth.uid()
-      ))
-    )
-  );
+  USING (true);
 
 CREATE POLICY "Item owners can create questions"
   ON public.verification_questions FOR INSERT
